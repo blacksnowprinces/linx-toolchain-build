@@ -53,42 +53,21 @@ Only `WITH_TARGET=linx64v5-linux-musl` is supported by the top-level Makefile.
 
 ## Releases
 
-Pushing a tag `v*` triggers the GitHub Actions workflows in `.github/workflows/`:
+In Actions, run **准备发版** on the trusted branch containing the desired build
+recipe. Enter a new `v*` build tag, an existing LLVM tag and refs for musl,
+jemalloc, Linux and TileOP. Use a branch, tag or full commit SHA; use
+`refs/heads/...` or `refs/tags/...` to disambiguate identical short names.
+The workflow verifies all five commits, then creates an annotated build tag on
+the selected recipe commit. No lock-file commit or LLVM tag/release write is needed.
 
-- `build-toolchain-linux.yml` — builds for `x86_64` and `aarch64` Linux hosts
-- `build-toolchain-mac.yml` — builds for macOS (Apple Silicon, experimental)
+Configure `BUILD_TAG_TOKEN` as a fine-grained PAT with Contents: write for
+**this build repository only**. Its tag push triggers both host workflows;
+the ordinary workflow token does not trigger downstream push workflows.
+Restrict dispatch to trusted maintainers and protect release tags against edits/deletion.
 
-The **Linux test workflow** publishes to `blacksnowprinces/llvm-project`, on
-its LLVM release tag rather than the build repository's tag. Before pushing a
-`v*` build tag, commit a root `sources.lock` with one `<directory-name> <40-character lowercase commit SHA>`
-line for each of the five components above (omit `src/`), plus a metadata line
-such as `# llvm_tag linxisa-v0.59.9001`. The locked LLVM commit must be on the
-personal repository's `0.59` branch. Manually push the target LLVM tag to
-`blacksnowprinces/llvm-project` before refreshing the lock. A missing tag or
-one that resolves to a different commit stops the workflow before either Linux
-build starts. The release job checks the tag again before uploading packages;
-it never creates or moves LLVM tags. A manual run on a tag uses the same release
-flow; scheduled and manual branch runs resolve branch heads and do not publish.
-
-For example, build tag `v2026.06.25` adds these assets to the locked LLVM release:
-
-```text
-linx_blockisa_llvm_musl-v2026.06.25-x86_64-linux.tar.gz
-linx_blockisa_llvm_musl-v2026.06.25-aarch64-linux.tar.gz
-```
-
-The separate experimental macOS workflow uses `linx_blockisa_llvm_musl-arm64-macos.tar.gz`.
-
-To refresh the lock intentionally (Git Bash, from the build repository root), specify the existing LLVM tag. The lock uses the commit it points to, peeling annotated tags. A missing tag or failed remote query aborts the refresh without replacing `sources.lock`. Review all changed pins before committing:
-
-```sh
-bash scripts/init-src.sh --update-lock test-linxisa-v0.59.0
-git diff -- sources.lock
-```
-
-To trigger the Linux release after committing the lock:
-
-```sh
-git tag v2026.06.25
-git push origin v2026.06.25
-```
+Linux (x86_64/aarch64) and experimental macOS (arm64) independently verify the
+same tag manifest and build its exact pins. Lightweight or malformed tags fail
+closed. Packages and notes listing the recipe and all source commits are
+published only on this build repository's release. Manual tag builds follow
+the same path; nightly and manual branch runs resolve branch heads without
+publishing. Local `make init-src` continues to follow the configured branches.

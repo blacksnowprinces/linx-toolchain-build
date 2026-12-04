@@ -14,14 +14,13 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: build-toolchain-mac-${{ github.ref }}
   cancel-in-progress: true
 
 env:
-  RELEASE_REPO: blacksnowprinces/llvm-project
   LLVM_CACHE_FLAVOR: pinned-v2
 
 jobs:
@@ -30,20 +29,24 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       sources: ${{ steps.lock.outputs.sources }}
-      llvm_tag: ${{ steps.lock.outputs.llvm_tag }}
+      build_sha: ${{ steps.lock.outputs.build_sha }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - name: Resolve and verify build inputs
         id: lock
+        env:
+          BUILD_TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           if [[ $GITHUB_REF == refs/tags/* ]]; then
-            sources=$(SOURCE_MODE=verify-lock SOURCE_LOCK=sources.lock scripts/init-src.sh)
-            awk '$1 == "#" && $2 == "llvm_tag" {print "llvm_tag=" $3}' <<< "$sources" >> "$GITHUB_OUTPUT"
+            sources=$(python3 scripts/release-inputs.py verify)
           else
             sources=$(SOURCE_MODE=resolve scripts/init-src.sh)
           fi
-          printf 'sources<<EOF\n%s\nEOF\n' "$sources" >> "$GITHUB_OUTPUT"
+          printf 'sources<<EOF\n%s\nEOF\nbuild_sha=%s\n' "$sources" "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
   build:
     needs: snapshot
@@ -61,6 +64,8 @@ jobs:
     steps:
       - name: Checkout build repo
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.snapshot.outputs.build_sha }}
 
       - name: Install host build tools
         # macOS ships GNU make 3.81 and BSD tar, but the build needs make >= 4.0
@@ -153,7 +158,7 @@ jobs:
     name: Upload release assets (macOS)
     needs: [snapshot, build]
     concurrency:
-      group: toolchain-release-llvm-${{ needs.snapshot.outputs.llvm_tag }}
+      group: toolchain-release-${{ github.ref }}
       cancel-in-progress: false
     runs-on: ubuntu-latest
     # Run on tag pushes even though macOS build is allowed to fail
@@ -186,52 +191,19 @@ jobs:
             gzip -t "$f" || { echo "Corrupt artifact: $f"; exit 1; }
           done
 
-      - name: Create release and upload assets (gh CLI)
+      - name: Publish host packages to the build release
         if: env.skip_upload != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           BUILD_TAG: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          if ! gh release view "$BUILD_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null; then
-            gh release create "$BUILD_TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
-              --title "$BUILD_TAG" --notes 'Linx LLVM + musl toolchain for linx64v5-linux-musl.'
-          fi
-          gh release upload "$BUILD_TAG" --repo "$GITHUB_REPOSITORY" release-artifacts/*-macos.tar.gz
-
-      - uses: actions/checkout@v4
-        if: env.skip_upload != 'true'
-        with:
-          path: build-repo
-
-      - name: Attach macOS package to the LLVM release
-        if: env.skip_upload != 'true'
-        env:
-          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
-          BUILD_TAG: ${{ github.ref_name }}
-          TAG: ${{ needs.snapshot.outputs.llvm_tag }}
+          BUILD_SHA: ${{ needs.snapshot.outputs.build_sha }}
           SOURCES: ${{ needs.snapshot.outputs.sources }}
         run: |
           set -euo pipefail
-          : "${GH_TOKEN:?Secret RELEASE_TOKEN is required}"
-          pin=$(awk '$1 == "llvm-project" {print $2}' <<< "$SOURCES")
-          verify_release_tag() {
-            local actual
-            actual=$(bash build-repo/scripts/init-src.sh --tag-sha "https://github.com/$RELEASE_REPO.git" "$TAG")
-            [[ $actual == "$pin" ]] || { echo "Release tag $TAG does not point to $pin" >&2; exit 1; }
-          }
-          verify_release_tag
-          version=$(python3 -c 'import os; print("".join(chr(c) if chr(c).isascii() and (chr(c).isalnum() or chr(c) in "._-") else "+%02X" % c for c in os.environ["BUILD_TAG"].encode()))')
-          asset="release-artifacts/linx_blockisa_llvm_musl-${version}-arm64-macos.tar.gz"
-          mv release-artifacts/linx_blockisa_llvm_musl-arm64-macos.tar.gz "$asset"
-          created=false
-          if ! gh release view "$TAG" --repo "$RELEASE_REPO" >/dev/null; then
-            gh release create "$TAG" --repo "$RELEASE_REPO" --verify-tag --draft \
-              --title "LLVM for LinxISA ${TAG#linxisa-v}" --notes 'Linx toolchain host packages for linx64v5-linux-musl.'
-            created=true
+          notes=$(printf 'Build inputs:\n```text\nlinx-toolchain-build %s\n%s\n```' "$BUILD_SHA" "$SOURCES")
+          if existing=$(gh release view "$BUILD_TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body); then
+            [[ $existing == "$notes" ]] || { echo 'Existing release notes differ' >&2; exit 1; }
+          else
+            gh release create "$BUILD_TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$BUILD_TAG" --notes "$notes"
           fi
-          verify_release_tag
-          gh release upload "$TAG" --repo "$RELEASE_REPO" "$asset"
-          if [[ $created == true ]]; then
-            gh release edit "$TAG" --repo "$RELEASE_REPO" --draft=false
-          fi
+          gh release upload "$BUILD_TAG" --repo "$GITHUB_REPOSITORY" release-artifacts/*-macos.tar.gz
