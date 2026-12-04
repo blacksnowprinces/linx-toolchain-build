@@ -24,6 +24,12 @@ fi
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SRC_DIR="${ROOT_DIR}/src"
 
+if [[ ${1:-} == --update-lock ]]; then
+  [[ $# == 2 && -n $2 ]] || { echo 'Usage: init-src.sh --update-lock LLVM_TAG' >&2; exit 2; }
+  SOURCE_MODE=update-lock
+  LLVM_SOURCE_TAG=$2
+fi
+
 if [[ ${SOURCE_MODE:-branch} == verify-lock ]]; then
   declare -A pins=()
   llvm_tag=''
@@ -45,6 +51,10 @@ if [[ ${SOURCE_MODE:-branch} == verify-lock ]]; then
     esac
   done < "${SOURCE_LOCK:?missing source lock}"
   [[ ${#pins[@]} == 5 && -n $llvm_tag ]] || { echo 'Incomplete source lock' >&2; exit 1; }
+elif [[ ${SOURCE_MODE:-branch} == update-lock ]]; then
+  lock_tmp=$(mktemp "$ROOT_DIR/sources.lock.XXXXXX")
+  trap 'rm -f -- "$lock_tmp"' EXIT
+  exec 3>&1 > "$lock_tmp"
 else
   mkdir -p "${SRC_DIR}"
 fi
@@ -128,6 +138,10 @@ sync_repo "jemalloc" "https://github.com/LinxISA/jemalloc.git" "linx"
 sync_repo "linux-linxisa" "https://github.com/LinxISA/linux.git" "main"
 sync_repo "Linx-TileOP-API" "https://github.com/LinxISA/Linx-TileOP-API.git" "0.59"
 
-if [[ ${SOURCE_MODE:-branch} == branch || ${SOURCE_MODE:-branch} == pinned ]]; then
+if [[ ${SOURCE_MODE:-branch} == update-lock ]]; then
+  exec >&3 3>&-
+  mv -- "$lock_tmp" "$ROOT_DIR/sources.lock"
+  cat "$ROOT_DIR/sources.lock"
+elif [[ ${SOURCE_MODE:-branch} == branch || ${SOURCE_MODE:-branch} == pinned ]]; then
   echo "Component repositories are ready under ${SRC_DIR}." >&2
 fi

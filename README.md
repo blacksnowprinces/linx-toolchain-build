@@ -82,7 +82,7 @@ The separate experimental macOS workflow uses `linx_blockisa_llvm_musl-arm64-mac
 To refresh the lock intentionally (Git Bash, from the build repository root), specify the existing LLVM tag. The lock uses the commit it points to, peeling annotated tags. A missing tag or failed remote query aborts the refresh without replacing `sources.lock`. Review all changed pins before committing:
 
 ```sh
-LLVM_SOURCE_TAG=linxisa-v0.59.9001 SOURCE_MODE=update-lock bash scripts/init-src.sh > sources.lock.new && mv sources.lock.new sources.lock
+bash scripts/init-src.sh --update-lock test-linxisa-v0.59.0
 git diff -- sources.lock
 ```
 
