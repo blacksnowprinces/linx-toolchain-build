@@ -24,6 +24,7 @@ jobs:
     if: github.event_name != 'push' || !github.event.deleted
     runs-on: ubuntu-latest
     outputs:
+      llvm_tag: ${{ steps.lock.outputs.llvm_tag }}
       sources: ${{ steps.lock.outputs.sources }}
       build_sha: ${{ steps.lock.outputs.build_sha }}
     steps:
@@ -37,6 +38,7 @@ jobs:
           build_sha=$(git rev-parse HEAD)
           if [[ $GITHUB_REF == refs/tags/* ]]; then
             sources=$(SOURCE_MODE=verify-lock SOURCE_LOCK=sources.lock scripts/init-src.sh)
+            awk '$1 == "#" && $2 == "llvm_tag" {print "llvm_tag=" $3}' <<< "$sources" >> "$GITHUB_OUTPUT"
           else
             sources=$(SOURCE_MODE=resolve scripts/init-src.sh)
           fi
@@ -152,6 +154,11 @@ jobs:
   release:
     name: Publish release
     needs: [snapshot, build]
+    permissions:
+      contents: write
+    concurrency:
+      group: toolchain-release-llvm-${{ needs.snapshot.outputs.llvm_tag }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/') && !github.event.deleted
 
@@ -184,6 +191,18 @@ jobs:
             tar -tzf "$f" >/dev/null
             gzip -t "$f"
           done
+
+      - name: Attach Linux packages to the build release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "$BUILD_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null; then
+            gh release create "$BUILD_TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --title "$BUILD_TAG" --notes 'Linx LLVM + musl toolchain for linx64v5-linux-musl.'
+          fi
+          gh release upload "$BUILD_TAG" --repo "$GITHUB_REPOSITORY" release-artifacts/*-linux.tar.gz
 
       - name: Attach Linux packages to the LLVM release
         env:
