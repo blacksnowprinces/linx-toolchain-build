@@ -6,7 +6,7 @@ on:
     - cron: "20 17 * * *"
   workflow_dispatch:
   push:
-    tags: ['linxisa-v0.59.[0-9]+']
+    tags: ['v*']
 
 permissions:
   contents: read
@@ -35,15 +35,11 @@ jobs:
         run: |
           set -euo pipefail
           build_sha=$(git rev-parse HEAD)
-          if [[ $GITHUB_EVENT_NAME == push ]]; then
-            [[ $GITHUB_REF_NAME =~ ^linxisa-v0\.59\.[0-9]+$ ]]
-            [[ $(git rev-parse "$GITHUB_REF^{commit}") == "$build_sha" ]]
-            git merge-base --is-ancestor "$build_sha" refs/remotes/origin/0.59 || {
-              echo 'Build tag is not on origin/0.59' >&2; exit 1;
-            }
-            export LLVM_SOURCE_TAG="$GITHUB_REF_NAME"
+          if [[ $GITHUB_REF == refs/tags/* ]]; then
+            sources=$(SOURCE_MODE=verify-lock SOURCE_LOCK=sources.lock scripts/init-src.sh)
+          else
+            sources=$(SOURCE_MODE=resolve scripts/init-src.sh)
           fi
-          sources=$(SOURCE_MODE=resolve scripts/init-src.sh)
           {
             echo 'sources<<EOF'
             echo "$sources"
@@ -157,9 +153,12 @@ jobs:
     name: Publish release
     needs: [snapshot, build]
     runs-on: ubuntu-latest
-    if: github.event_name == 'push' && !github.event.deleted
+    if: startsWith(github.ref, 'refs/tags/') && !github.event.deleted
 
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.snapshot.outputs.build_sha }}
       - name: Ensure release token is configured
         env:
           TOKEN: ${{ secrets.RELEASE_TOKEN }}
@@ -189,33 +188,52 @@ jobs:
       - name: Attach Linux packages to the LLVM release
         env:
           GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
-          TAG: ${{ github.ref_name }}
+          BUILD_TAG: ${{ github.ref_name }}
           SOURCES: ${{ needs.snapshot.outputs.sources }}
           BUILD_SHA: ${{ needs.snapshot.outputs.build_sha }}
         run: |
           set -euo pipefail
-          llvm_sha=$(awk '$1 == "llvm-project" {print $2}' <<< "$SOURCES")
-          [[ $llvm_sha =~ ^[0-9a-f]{40}$ ]]
-          {
-            printf 'Linux host packages for the linx64v5-linux-musl target. Choose the archive matching your host CPU.\n\n'
-            printf 'Build inputs:\n```text\nlinx-toolchain-build %s\n%s\n```\n' "$BUILD_SHA" "$SOURCES"
-          } > "$RUNNER_TEMP/notes.md"
-
-          # Refuse to upload if the source tag disappeared or moved during the build.
-          ref="refs/tags/$TAG"
-          refs=$(git ls-remote --exit-code "https://github.com/$RELEASE_REPO.git" "$ref" "$ref^{}")
-          current=$(awk -v ref="$ref" '$2==ref {raw=$1} $2==ref"^{}" {peeled=$1} END {print peeled ? peeled : raw}' <<< "$refs")
-          [[ $current == "$llvm_sha" ]] || { echo 'LLVM tag changed since checkout' >&2; exit 1; }
-
+          verified=$(SOURCE_MODE=verify-lock SOURCE_LOCK=sources.lock scripts/init-src.sh)
+          [[ $verified == "$SOURCES" ]]
+          TAG=$(awk '$1 == "#" && $2 == "llvm_tag" {print $3}' <<< "$verified")
+          pin=$(awk '$1 == "llvm-project" {print $2}' <<< "$verified")
+          url="https://github.com/$RELEASE_REPO.git"
+          verify_release_tag() {
+            local actual
+            actual=$(bash scripts/init-src.sh --tag-sha "$url" "$TAG")
+            [[ $actual == "$pin" ]] || { echo "Release tag $TAG does not point to $pin" >&2; exit 1; }
+          }
+          verify_release_tag
+          # Escape characters outside the release asset filename alphabet (including '+').
+          version=$(python3 -c 'import os; print("".join(chr(c) if chr(c).isascii() and (chr(c).isalnum() or chr(c) in "._-") else "+%02X" % c for c in os.environ["BUILD_TAG"].encode()))')
+          assets=()
+          for arch in x86_64 aarch64; do
+            asset="release-artifacts/linx_blockisa_llvm_musl-${version}-${arch}-linux.tar.gz"
+            mv "release-artifacts/linx_blockisa_llvm_musl-${arch}-linux.tar.gz" "$asset"
+            assets+=("$asset")
+          done
+          notes="$RUNNER_TEMP/notes.md"
           created=false
-          if ! gh release view "$TAG" --repo "$RELEASE_REPO" >/dev/null; then
-            gh release create "$TAG" --repo "$RELEASE_REPO" --verify-tag --draft \
-              --title "LLVM for LinxISA ${TAG#linxisa-v}" --notes-file "$RUNNER_TEMP/notes.md"
+          if gh release view "$TAG" --repo "$RELEASE_REPO" --json body --jq '.body' > "$notes"; then
+            printf '\n' >> "$notes"
+          else
+            : > "$notes"
             created=true
           fi
+          {
+            printf 'Linux host packages for build `%s` (LLVM `%s`), target `linx64v5-linux-musl`.\n\n' "$BUILD_TAG" "$TAG"
+            printf 'Build inputs:\n```text\nlinx-toolchain-build %s\n%s\n```\n' "$BUILD_SHA" "$SOURCES"
+          } >> "$notes"
+
+          if [[ $created == true ]]; then
+            gh release create "$TAG" --repo "$RELEASE_REPO" --verify-tag --draft \
+              --title "LLVM for LinxISA ${TAG#linxisa-v}" --notes-file "$notes"
+          fi
           # Never replace an existing asset or change an existing release's draft status.
-          gh release upload "$TAG" --repo "$RELEASE_REPO" \
-            release-artifacts/linx_blockisa_llvm_musl-{x86_64,aarch64}-linux.tar.gz
+          verify_release_tag
+          gh release upload "$TAG" --repo "$RELEASE_REPO" "${assets[@]}"
           if [[ $created == true ]]; then
             gh release edit "$TAG" --repo "$RELEASE_REPO" --draft=false
+          else
+            gh release edit "$TAG" --repo "$RELEASE_REPO" --notes-file "$notes"
           fi
