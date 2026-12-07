@@ -31,11 +31,6 @@ on:
         required: false
         type: string
         default: ''
-      dry_run:
-        description: 'Dry run: resolve and preview pins without creating or pushing the tag'
-        required: false
-        type: boolean
-        default: false
 permissions:
   contents: read
 jobs:
@@ -43,7 +38,6 @@ jobs:
     runs-on: ubuntu-latest
     env:
       BUILD_TAG: ${{ inputs.build_tag }}
-      DRY_RUN: ${{ inputs.dry_run }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -58,7 +52,6 @@ jobs:
           TILEOP_TAG: ${{ inputs.tileop_tag }}
         run: python3 scripts/release-inputs.py prepare
       - name: Push new build tag
-        if: inputs.dry_run != true
         env:
           GH_TOKEN: ${{ secrets.BUILD_TAG_TOKEN }}
         run: |

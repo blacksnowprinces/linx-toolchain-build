@@ -61,10 +61,9 @@ all optional:
   configured default component branch (`scripts/init-src.sh`).
 - Enter an existing tag name to pin that component to `refs/tags/<tag>` (verified
   to exist in the component repository).
-- Enable `dry_run` to preview the resolved component refs and commit SHAs in the
-  job summary without creating or pushing the build tag.
 
-The workflow verifies all five commits, then creates an annotated build tag on
+The workflow resolves and previews the component refs and commit SHAs in the job
+summary, verifies all five commits, then creates an annotated build tag on
 the selected branch's `HEAD` commit. No lock-file commit or LLVM tag/release
 write is needed. A tag name that already exists is rejected before any work
 starts: release tags are immutable, so delete the old tag explicitly if you

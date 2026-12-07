@@ -93,12 +93,10 @@ def find_build_tag(tag):
     return None
 
 
-def write_preview(tag, recipe, dry_run, resolved, conflict=None):
-    mode_label = 'DRY RUN (no tag created or pushed)' if dry_run else 'Release tag prepared'
-    lines = [f'### Release Preparation: `{tag}` ({mode_label})', '']
-    if conflict:
-        lines += [f'> **Warning**: build tag `{tag}` already exists {conflict}; a real run would fail.', '']
-    lines += [
+def write_preview(tag, recipe, resolved):
+    lines = [
+        f'### Release Preparation: `{tag}`',
+        '',
         f'- **Build recipe commit**: `{recipe}`',
         '',
         '| Component | Source Ref | Resolved Commit |',
@@ -123,9 +121,8 @@ def main(mode):
     header_prefix = f'linx-build-v1\nrecipe {recipe}\n'
 
     if mode == 'prepare':
-        dry_run = os.environ.get('DRY_RUN', 'false').strip().lower() == 'true'
         conflict = find_build_tag(tag)
-        if conflict and not dry_run:
+        if conflict:
             raise SystemExit(
                 f'Build tag {tag!r} already exists {conflict}. '
                 'Release tags are immutable: delete the old tag explicitly before republishing.'
@@ -140,11 +137,7 @@ def main(mode):
             ref_lines.append(f'# source {name} {source_ref}\n')
             pin_lines.append(f'{name} {sha}\n')
         body = header_prefix + ''.join(ref_lines) + ''.join(pin_lines)
-        if conflict:
-            print(f'::warning::Build tag {tag!r} already exists {conflict}', file=sys.stderr)
-        write_preview(tag, recipe, dry_run, resolved, conflict)
-        if dry_run:
-            return
+        write_preview(tag, recipe, resolved)
         git(
             '-c', 'user.name=Release preparation',
             '-c', 'user.email=release@users.noreply.github.com',
