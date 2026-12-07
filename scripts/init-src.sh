@@ -50,6 +50,8 @@ sync_repo() {
   fi
 }
 
+# Single source of truth for component sources: release-inputs.py parses these
+# lines to resolve release pins, so keep one sync_repo call per component.
 sync_repo "llvm-project" "https://github.com/blacksnowprinces/llvm-project.git" "0.59"
 sync_repo "musl" "https://github.com/LinxISA/linx-musl.git" "0.59"
 sync_repo "jemalloc" "https://github.com/LinxISA/jemalloc.git" "linx"

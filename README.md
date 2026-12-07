@@ -66,7 +66,9 @@ all optional:
 
 The workflow verifies all five commits, then creates an annotated build tag on
 the selected branch's `HEAD` commit. No lock-file commit or LLVM tag/release
-write is needed.
+write is needed. A tag name that already exists is rejected before any work
+starts: release tags are immutable, so delete the old tag explicitly if you
+really need to republish.
 
 Configure `BUILD_TAG_TOKEN` as a fine-grained PAT with Contents: write for
 **this build repository only**. Its tag push triggers both host workflows;

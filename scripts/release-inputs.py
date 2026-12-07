@@ -1,4 +1,8 @@
-"""Create or verify the canonical annotation on a build tag (never push)."""
+"""Create or verify the canonical annotation on a build tag (never push).
+
+Component repositories and their default branches come from the `sync_repo`
+calls in scripts/init-src.sh, so local builds and release tagging always agree.
+"""
 from pathlib import Path
 import os
 import re
@@ -15,6 +19,7 @@ INPUT_ENVS = (
 )
 SHA = r'[0-9a-f]{40}'
 REF_TOKEN = r'[A-Za-z0-9][A-Za-z0-9._/+\-]{0,199}'
+SYNC_REPO = re.compile(r'^sync_repo\s+"([^"]+)"\s+"([^"]+)"\s+"([^"]+)"\s*$', re.M)
 
 
 def git(*args, cwd=None):
@@ -27,20 +32,15 @@ def require(ok, message):
 
 
 def load_components():
-    init_sh = Path(__file__).resolve().with_name('init-src.sh')
+    script = Path(__file__).resolve().with_name('init-src.sh')
+    entries = SYNC_REPO.findall(script.read_text(encoding='utf-8'))
+    require(len(entries) == len(INPUT_ENVS), f'Expected {len(INPUT_ENVS)} sync_repo lines in {script.name}, found {len(entries)}')
     components = {}
-    sync_re = re.compile(r'sync_repo\s+"([^"]+)"\s+"([^"]+)"\s+"([^"]+)"')
-    for raw in init_sh.read_text(encoding='utf-8').splitlines():
-        line = raw.strip()
-        if not line.startswith('sync_repo '):
-            continue
-        match = sync_re.fullmatch(line)
-        require(match, f'Malformed sync_repo entry in {init_sh.name}: {raw}')
-        name, url, branch = match.groups()
-        require(name not in components, f'Duplicate component in {init_sh.name}: {name}')
+    for name, url, branch in entries:
+        require(name not in components, f'Duplicate component in {script.name}: {name}')
         components[name] = (url, branch)
     expected = tuple(name for name, _ in INPUT_ENVS)
-    require(tuple(components) == expected, f'Component list in {init_sh.name} does not match expected inputs')
+    require(tuple(components) == expected, f'Component list in {script.name} does not match release inputs')
     return components
 
 
@@ -85,11 +85,20 @@ def resolve_component(name, url, default_branch, raw_tag):
     return target_ref, sha
 
 
-def write_preview(tag, recipe, dry_run, resolved):
+def find_build_tag(tag):
+    if git('tag', '--list', tag).strip():
+        return 'locally'
+    if git('ls-remote', '--refs', 'origin', 'refs/tags/' + tag).strip():
+        return 'on origin'
+    return None
+
+
+def write_preview(tag, recipe, dry_run, resolved, conflict=None):
     mode_label = 'DRY RUN (no tag created or pushed)' if dry_run else 'Release tag prepared'
-    lines = [
-        f'### Release Preparation: `{tag}` ({mode_label})',
-        '',
+    lines = [f'### Release Preparation: `{tag}` ({mode_label})', '']
+    if conflict:
+        lines += [f'> **Warning**: build tag `{tag}` already exists {conflict}; a real run would fail.', '']
+    lines += [
         f'- **Build recipe commit**: `{recipe}`',
         '',
         '| Component | Source Ref | Resolved Commit |',
@@ -115,14 +124,12 @@ def main(mode):
 
     if mode == 'prepare':
         dry_run = os.environ.get('DRY_RUN', 'false').strip().lower() == 'true'
-        existing_remote = git('ls-remote', '--refs', 'origin', 'refs/tags/' + tag).strip()
-        require(
-            not existing_remote,
-            f'Build tag {tag!r} already exists on origin (existing release tags are immutable; please choose a new v* version tag)',
-        )
-        if not dry_run:
-            existing_local = git('tag', '-l', tag).strip()
-            require(not existing_local, f'Build tag {tag!r} already exists locally')
+        conflict = find_build_tag(tag)
+        if conflict and not dry_run:
+            raise SystemExit(
+                f'Build tag {tag!r} already exists {conflict}. '
+                'Release tags are immutable: delete the old tag explicitly before republishing.'
+            )
         resolved = []
         ref_lines = []
         pin_lines = []
@@ -133,7 +140,9 @@ def main(mode):
             ref_lines.append(f'# source {name} {source_ref}\n')
             pin_lines.append(f'{name} {sha}\n')
         body = header_prefix + ''.join(ref_lines) + ''.join(pin_lines)
-        write_preview(tag, recipe, dry_run, resolved)
+        if conflict:
+            print(f'::warning::Build tag {tag!r} already exists {conflict}', file=sys.stderr)
+        write_preview(tag, recipe, dry_run, resolved, conflict)
         if dry_run:
             return
         git(
