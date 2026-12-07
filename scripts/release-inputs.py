@@ -1,18 +1,20 @@
 """Create or verify the canonical annotation on a build tag (never push)."""
+from pathlib import Path
 import os
 import re
 import subprocess
 import sys
 import tempfile
 
-REPOS = {
-    'llvm-project': 'blacksnowprinces/llvm-project',
-    'musl': 'LinxISA/linx-musl',
-    'jemalloc': 'LinxISA/jemalloc',
-    'linux-linxisa': 'LinxISA/linux',
-    'Linx-TileOP-API': 'LinxISA/Linx-TileOP-API',
-}
+INPUT_ENVS = (
+    ('llvm-project', 'LLVM_TAG'),
+    ('musl', 'MUSL_TAG'),
+    ('jemalloc', 'JEMALLOC_TAG'),
+    ('linux-linxisa', 'LINUX_TAG'),
+    ('Linx-TileOP-API', 'TILEOP_TAG'),
+)
 SHA = r'[0-9a-f]{40}'
+REF_TOKEN = r'[A-Za-z0-9][A-Za-z0-9._/+\-]{0,199}'
 
 
 def git(*args, cwd=None):
@@ -24,9 +26,34 @@ def require(ok, message):
         raise SystemExit(message)
 
 
-def safe(name):
-    require(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._/+\-]{0,199}', name), 'Unsafe ref name')
+def load_components():
+    init_sh = Path(__file__).resolve().with_name('init-src.sh')
+    components = {}
+    sync_re = re.compile(r'sync_repo\s+"([^"]+)"\s+"([^"]+)"\s+"([^"]+)"')
+    for raw in init_sh.read_text(encoding='utf-8').splitlines():
+        line = raw.strip()
+        if not line.startswith('sync_repo '):
+            continue
+        match = sync_re.fullmatch(line)
+        require(match, f'Malformed sync_repo entry in {init_sh.name}: {raw}')
+        name, url, branch = match.groups()
+        require(name not in components, f'Duplicate component in {init_sh.name}: {name}')
+        components[name] = (url, branch)
+    expected = tuple(name for name, _ in INPUT_ENVS)
+    require(tuple(components) == expected, f'Component list in {init_sh.name} does not match expected inputs')
+    return components
+
+
+def safe_tag(name, label='tag'):
+    require(re.fullmatch(REF_TOKEN, name), f'Unsafe {label} name: {name!r}')
+    require(not name.startswith('refs/'), f'Enter bare {label} name without refs/ prefix: {name}')
     git('check-ref-format', 'refs/tags/' + name)
+    return name
+
+
+def safe_branch(name):
+    require(re.fullmatch(REF_TOKEN, name), f'Unsafe branch name: {name!r}')
+    git('check-ref-format', 'refs/heads/' + name)
     return name
 
 
@@ -39,48 +66,108 @@ def fetch_commit(url, ref, expected=None):
         return sha
 
 
-def resolve(name, value):
-    value = safe(value)
-    url = 'https://github.com/' + REPOS[name] + '.git'
-    if name == 'llvm-project':
-        return fetch_commit(url, 'refs/tags/' + value)
-    if re.fullmatch(SHA, value.lower()):
-        return fetch_commit(url, value.lower(), value.lower())
-    refs = [value] if value.startswith(('refs/heads/', 'refs/tags/')) else [p + value for p in ('refs/heads/', 'refs/tags/')]
-    rows = [line.split('\t') for line in git('ls-remote', '--refs', url, *refs).splitlines()]
-    matches = [(oid, ref) for oid, ref in rows if ref in refs]
-    require(len(matches) == 1, 'Missing or ambiguous component ref: ' + value)
-    oid, ref = matches[0]
-    # Fetch the advertised object, not the mutable name a second time.
-    return fetch_commit(url, oid)
+def resolve_component(name, url, default_branch, raw_tag):
+    tag = raw_tag.strip()
+    if not tag:
+        branch = safe_branch(default_branch)
+        target_ref = 'refs/heads/' + branch
+    else:
+        tag = safe_tag(tag, f'{name} tag')
+        target_ref = 'refs/tags/' + tag
+    rows = [line.split('\t') for line in git('ls-remote', '--refs', url, target_ref).splitlines() if line.strip()]
+    matches = [oid for oid, ref in rows if ref == target_ref]
+    if tag:
+        require(len(matches) == 1, f'Tag {tag!r} not found in {name} ({url})')
+    else:
+        require(len(matches) == 1, f'Default branch {default_branch!r} not found in {name} ({url})')
+    # Fetch and peel the ref (handles both lightweight and annotated component tags).
+    sha = fetch_commit(url, target_ref)
+    return target_ref, sha
+
+
+def write_preview(tag, recipe, dry_run, resolved):
+    mode_label = 'DRY RUN (no tag created or pushed)' if dry_run else 'Release tag prepared'
+    lines = [
+        f'### Release Preparation: `{tag}` ({mode_label})',
+        '',
+        f'- **Build recipe commit**: `{recipe}`',
+        '',
+        '| Component | Source Ref | Resolved Commit |',
+        '| --- | --- | --- |',
+    ]
+    for name, source_ref, sha in resolved:
+        lines.append(f'| `{name}` | `{source_ref}` | `{sha}` |')
+    summary_md = '\n'.join(lines) + '\n'
+    print(summary_md, end='')
+    summary_path = os.environ.get('GITHUB_STEP_SUMMARY')
+    if summary_path:
+        with open(summary_path, 'a', encoding='utf-8') as fh:
+            fh.write(summary_md)
 
 
 def main(mode):
-    tag = safe(os.environ['BUILD_TAG'])
+    components = load_components()
+    tag = safe_tag(os.environ['BUILD_TAG'].strip(), 'build_tag')
     require(tag.startswith('v'), 'Expected v* build tag')
     recipe = git('rev-parse', 'HEAD').strip()
     require(recipe == os.environ['GITHUB_SHA'], 'Wrong recipe checkout')
-    prefix = f'linx-build-v1\nrecipe {recipe}\n# llvm_tag '
+    header_prefix = f'linx-build-v1\nrecipe {recipe}\n'
+
     if mode == 'prepare':
-        llvm = safe(os.environ['LLVM_TAG'])
-        values = [llvm] + [os.environ[k] for k in ('MUSL_REF', 'JEMALLOC_REF', 'LINUX_REF', 'TILEOP_REF')]
-        body = prefix + llvm + '\n'
-        for name, value in zip(REPOS, values):
-            body += f'{name} {resolve(name, value)}\n'
-        git('-c', 'user.name=Release preparation', '-c', 'user.email=release@users.noreply.github.com', 'tag', '-a', '--cleanup=verbatim', '-m', body, tag, recipe)
+        dry_run = os.environ.get('DRY_RUN', 'false').strip().lower() == 'true'
+        existing_remote = git('ls-remote', '--refs', 'origin', 'refs/tags/' + tag).strip()
+        require(
+            not existing_remote,
+            f'Build tag {tag!r} already exists on origin (existing release tags are immutable; please choose a new v* version tag)',
+        )
+        if not dry_run:
+            existing_local = git('tag', '-l', tag).strip()
+            require(not existing_local, f'Build tag {tag!r} already exists locally')
+        resolved = []
+        ref_lines = []
+        pin_lines = []
+        for name, env_key in INPUT_ENVS:
+            url, default_branch = components[name]
+            source_ref, sha = resolve_component(name, url, default_branch, os.environ.get(env_key, ''))
+            resolved.append((name, source_ref, sha))
+            ref_lines.append(f'# source {name} {source_ref}\n')
+            pin_lines.append(f'{name} {sha}\n')
+        body = header_prefix + ''.join(ref_lines) + ''.join(pin_lines)
+        write_preview(tag, recipe, dry_run, resolved)
+        if dry_run:
+            return
+        git(
+            '-c', 'user.name=Release preparation',
+            '-c', 'user.email=release@users.noreply.github.com',
+            'tag', '-a', '--cleanup=verbatim', '-m', body, tag, recipe,
+        )
         return
+
     require(mode == 'verify', 'Unknown mode')
-    ref = 'refs/tags/' + tag
+    remote_ref = 'refs/tags/' + tag
+    ref = 'refs/linx-release/verify'
+    git('fetch', '-q', '--no-tags', 'origin', '+' + remote_ref + ':' + ref)
     require(git('cat-file', '-t', ref) == 'tag\n', 'Annotated tag required')
     header, body = git('cat-file', 'tag', ref).split('\n\n', 1)
     require(header.splitlines()[:3] == ['object ' + recipe, 'type commit', 'tag ' + tag], 'Wrong tag target or name')
-    pattern = re.escape(prefix) + r'([^\n]+)\n' + ''.join(re.escape(n) + f' ({SHA})\n' for n in REPOS)
+    pattern = (
+        re.escape(header_prefix)
+        + ''.join(rf'# source {re.escape(name)} (refs/(?:heads|tags)/{REF_TOKEN})\n' for name in components)
+        + ''.join(rf'{re.escape(name)} ({SHA})\n' for name in components)
+    )
     match = re.fullmatch(pattern, body)
     require(match, 'Malformed or incomplete release manifest')
-    llvm, *pins = match.groups()
-    safe(llvm)
-    for (name, repo), pin in zip(REPOS.items(), pins):
-        fetch_commit('https://github.com/' + repo + '.git', 'refs/tags/' + llvm if name == 'llvm-project' else pin, pin)
+    groups = match.groups()
+    count = len(components)
+    source_refs = groups[:count]
+    pins = groups[count:]
+    for (name, (url, _)), source_ref, pin in zip(components.items(), source_refs, pins):
+        if source_ref.startswith('refs/tags/'):
+            safe_tag(source_ref[len('refs/tags/'):], f'{name} tag')
+            fetch_commit(url, source_ref, pin)
+        else:
+            safe_branch(source_ref[len('refs/heads/'):])
+            fetch_commit(url, pin, pin)
     print(body.split('\n', 2)[2], end='')
 
 

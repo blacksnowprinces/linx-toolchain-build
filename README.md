@@ -54,11 +54,19 @@ Only `WITH_TARGET=linx64v5-linux-musl` is supported by the top-level Makefile.
 ## Releases
 
 In Actions, run **准备发版** on the trusted branch containing the desired build
-recipe. Enter a new `v*` build tag, an existing LLVM tag and refs for musl,
-jemalloc, Linux and TileOP. Use a branch, tag or full commit SHA; use
-`refs/heads/...` or `refs/tags/...` to disambiguate identical short names.
+recipe (`main` or `0.59`). Enter a new `v*` build tag; the five component tag
+inputs (`llvm_tag`, `musl_tag`, `jemalloc_tag`, `linux_tag`, `tileop_tag`) are
+all optional:
+- Leave a component tag empty to resolve the latest commit on that branch's
+  configured default component branch (`scripts/init-src.sh`).
+- Enter an existing tag name to pin that component to `refs/tags/<tag>` (verified
+  to exist in the component repository).
+- Enable `dry_run` to preview the resolved component refs and commit SHAs in the
+  job summary without creating or pushing the build tag.
+
 The workflow verifies all five commits, then creates an annotated build tag on
-the selected recipe commit. No lock-file commit or LLVM tag/release write is needed.
+the selected branch's `HEAD` commit. No lock-file commit or LLVM tag/release
+write is needed.
 
 Configure `BUILD_TAG_TOKEN` as a fine-grained PAT with Contents: write for
 **this build repository only**. Its tag push triggers both host workflows;

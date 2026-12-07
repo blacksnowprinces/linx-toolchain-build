@@ -2,12 +2,40 @@ name: 准备发版
 on:
   workflow_dispatch:
     inputs:
-      build_tag: {description: 'New build tag (v*)', required: true, type: string}
-      llvm_tag: {description: 'Existing LLVM tag', required: true, type: string, default: 'test-linxisa-v0.59.0'}
-      musl_ref: {description: 'musl ref', required: true, type: string, default: '0.59'}
-      jemalloc_ref: {description: 'jemalloc ref', required: true, type: string, default: 'linx'}
-      linux_ref: {description: 'Linux ref', required: true, type: string, default: 'main'}
-      tileop_ref: {description: 'TileOP ref', required: true, type: string, default: '0.59'}
+      build_tag:
+        description: 'New build tag (v*)'
+        required: true
+        type: string
+      llvm_tag:
+        description: 'llvm-project tag (leave empty for branch default)'
+        required: false
+        type: string
+        default: ''
+      musl_tag:
+        description: 'musl tag (leave empty for branch default)'
+        required: false
+        type: string
+        default: ''
+      jemalloc_tag:
+        description: 'jemalloc tag (leave empty for branch default)'
+        required: false
+        type: string
+        default: ''
+      linux_tag:
+        description: 'linux tag (leave empty for branch default)'
+        required: false
+        type: string
+        default: ''
+      tileop_tag:
+        description: 'Linx-TileOP-API tag (leave empty for branch default)'
+        required: false
+        type: string
+        default: ''
+      dry_run:
+        description: 'Dry run: resolve and preview pins without creating or pushing the tag'
+        required: false
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -15,20 +43,22 @@ jobs:
     runs-on: ubuntu-latest
     env:
       BUILD_TAG: ${{ inputs.build_tag }}
+      DRY_RUN: ${{ inputs.dry_run }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Verify inputs and create local annotated tag
+      - name: Verify inputs and prepare release manifest
         env:
           LLVM_TAG: ${{ inputs.llvm_tag }}
-          MUSL_REF: ${{ inputs.musl_ref }}
-          JEMALLOC_REF: ${{ inputs.jemalloc_ref }}
-          LINUX_REF: ${{ inputs.linux_ref }}
-          TILEOP_REF: ${{ inputs.tileop_ref }}
+          MUSL_TAG: ${{ inputs.musl_tag }}
+          JEMALLOC_TAG: ${{ inputs.jemalloc_tag }}
+          LINUX_TAG: ${{ inputs.linux_tag }}
+          TILEOP_TAG: ${{ inputs.tileop_tag }}
         run: python3 scripts/release-inputs.py prepare
-      - name: Create only the new build tag
+      - name: Push new build tag
+        if: inputs.dry_run != true
         env:
           GH_TOKEN: ${{ secrets.BUILD_TAG_TOKEN }}
         run: |
