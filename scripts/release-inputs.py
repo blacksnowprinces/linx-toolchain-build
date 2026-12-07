@@ -57,6 +57,10 @@ def safe_branch(name):
     return name
 
 
+def current_branch():
+    return os.environ.get('GITHUB_REF_NAME') or git('rev-parse', '--abbrev-ref', 'HEAD').strip()
+
+
 def fetch_commit(url, ref, expected=None):
     with tempfile.TemporaryDirectory() as tmp:
         git('init', '-q', '--bare', tmp)
@@ -76,10 +80,21 @@ def resolve_component(name, url, default_branch, raw_tag):
         target_ref = 'refs/tags/' + tag
     rows = [line.split('\t') for line in git('ls-remote', '--refs', url, target_ref).splitlines() if line.strip()]
     matches = [oid for oid, ref in rows if ref == target_ref]
-    if tag:
-        require(len(matches) == 1, f'Tag {tag!r} not found in {name} ({url})')
-    else:
-        require(len(matches) == 1, f'Default branch {default_branch!r} not found in {name} ({url})')
+    if len(matches) != 1:
+        branch = current_branch()
+        context = (
+            f'\n  workflow branch: {branch}\n'
+            f'  resolved repo:   {url}\n'
+            f'  default ref:     refs/heads/{default_branch}'
+        )
+        if tag:
+            raise SystemExit(
+                f'Tag {tag!r} not found in component {name!r}.{context}\n'
+                f'Tip: components resolve against the repo mapped by the selected branch '
+                f'({branch}). If {tag!r} only exists in another track, re-run the workflow '
+                f'from the branch of that track.'
+            )
+        raise SystemExit(f'Default branch {default_branch!r} not found in component {name!r}.{context}')
     # Fetch and peel the ref (handles both lightweight and annotated component tags).
     sha = fetch_commit(url, target_ref)
     return target_ref, sha
