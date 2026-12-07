@@ -34,13 +34,12 @@ def require(ok, message):
 def load_components():
     script = Path(__file__).resolve().with_name('init-src.sh')
     entries = SYNC_REPO.findall(script.read_text(encoding='utf-8'))
-    require(len(entries) == len(INPUT_ENVS), f'Expected {len(INPUT_ENVS)} sync_repo lines in {script.name}, found {len(entries)}')
     components = {}
     for name, url, branch in entries:
         require(name not in components, f'Duplicate component in {script.name}: {name}')
         components[name] = (url, branch)
-    expected = tuple(name for name, _ in INPUT_ENVS)
-    require(tuple(components) == expected, f'Component list in {script.name} does not match release inputs')
+    require(tuple(components) == tuple(n for n, _ in INPUT_ENVS),
+            f'Component list in {script.name} does not match release inputs')
     return components
 
 
@@ -72,32 +71,20 @@ def fetch_commit(url, ref, expected=None):
 
 def resolve_component(name, url, default_branch, raw_tag):
     tag = raw_tag.strip()
-    if not tag:
-        branch = safe_branch(default_branch)
-        target_ref = 'refs/heads/' + branch
-    else:
-        tag = safe_tag(tag, f'{name} tag')
-        target_ref = 'refs/tags/' + tag
-    rows = [line.split('\t') for line in git('ls-remote', '--refs', url, target_ref).splitlines() if line.strip()]
-    matches = [oid for oid, ref in rows if ref == target_ref]
-    if len(matches) != 1:
-        branch = current_branch()
-        context = (
-            f'\n  workflow branch: {branch}\n'
+    target_ref = 'refs/tags/' + safe_tag(tag, f'{name} tag') if tag else 'refs/heads/' + safe_branch(default_branch)
+    if not git('ls-remote', '--refs', url, target_ref).strip():
+        ctx = (
+            f'\n  workflow branch: {current_branch()}\n'
             f'  resolved repo:   {url}\n'
             f'  default ref:     refs/heads/{default_branch}'
         )
         if tag:
             raise SystemExit(
-                f'Tag {tag!r} not found in component {name!r}.{context}\n'
-                f'Tip: components resolve against the repo mapped by the selected branch '
-                f'({branch}). If {tag!r} only exists in another track, re-run the workflow '
-                f'from the branch of that track.'
+                f'Tag {tag!r} not found in component {name!r}.{ctx}\n'
+                f'Tip: re-run from the branch whose repo actually contains this tag.'
             )
-        raise SystemExit(f'Default branch {default_branch!r} not found in component {name!r}.{context}')
-    # Fetch and peel the ref (handles both lightweight and annotated component tags).
-    sha = fetch_commit(url, target_ref)
-    return target_ref, sha
+        raise SystemExit(f'Default branch {default_branch!r} not found in component {name!r}.{ctx}')
+    return target_ref, fetch_commit(url, target_ref)
 
 
 def find_build_tag(tag):
@@ -143,15 +130,15 @@ def main(mode):
                 'Release tags are immutable: delete the old tag explicitly before republishing.'
             )
         resolved = []
-        ref_lines = []
-        pin_lines = []
         for name, env_key in INPUT_ENVS:
             url, default_branch = components[name]
             source_ref, sha = resolve_component(name, url, default_branch, os.environ.get(env_key, ''))
             resolved.append((name, source_ref, sha))
-            ref_lines.append(f'# source {name} {source_ref}\n')
-            pin_lines.append(f'{name} {sha}\n')
-        body = header_prefix + ''.join(ref_lines) + ''.join(pin_lines)
+        body = header_prefix + ''.join(
+            f'# source {n} {r}\n' for n, r, _ in resolved
+        ) + ''.join(
+            f'{n} {s}\n' for n, _, s in resolved
+        )
         write_preview(tag, recipe, resolved)
         git(
             '-c', 'user.name=Release preparation',
